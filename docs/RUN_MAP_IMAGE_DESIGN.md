@@ -267,6 +267,65 @@ alter table public.run_tracks add column if not exists map_rendered_at timestamp
 
 ---
 
+## 9. 추가 조사 (2026-11-22) — Stadia 비용 근거 · 선택지 B/C · A/B/C 비교
+
+### 9.1 "러닝 1건당 약 55원(Stadia)" 계산 근거
+- **요금제:** Stadia Maps **Starter $20/월(상용)** = 100만 크레딧 포함, 저장-허용 엔드포인트
+  `static_cacheable` = **2,000 크레딧/건**(영구 저장 verbatim 허용은 이 엔드포인트 한정).
+- **건당 환산:** 2,000 × ($20 ÷ 1,000,000) = **$0.04 ≈ 55원**(≈1,375원/USD). **$20는 월 고정 구독**
+  (100만 크레딧 = 월 500건 cacheable 포함) — 55원은 건당 과금이 아니라 **구독 크레딧 단가 기준 한계비용**.
+- **가정 월 러닝 수:** 별도 가정 없이 크레딧 단가로 환산. 월 ≤500건이면 $20 고정이 커버(그 안에선
+  건당 평균비용이 500건에서 정확히 55원, 더 적으면 고정비가 지배), 초과 시 상위 플랜/추가 크레딧.
+
+### 9.2 선택지 B — 배경지도 없는 경로-선 이미지 (프로토타입 실측)
+- 스크립트: `scripts/run_map_image/render_line.py`(DB 읽기 전용, 출발·도착 **200m 클리핑**,
+  matplotlib Agg, 라이트 1종). `run_tracks.points`만으로 card(780×580)·thumb(320×320) PNG.
+- **실측(실제 러닝 2건, 2026-11-22):**
+
+  | run_id | pts | clip후 | card_ms | thumb_ms | card_KB | thumb_KB |
+  |---|---|---|---|---|---|---|
+  | 23f4b9ea… | 510 | 501 | 85.3* | 8.6 | 10.1 | 4.9 |
+  | 5cf7272d… | 375 | 362 | 20.0 | 9.5 | 18.8 | 8.3 |
+
+  \*첫 호출은 matplotlib 워밍업(~65ms) 포함. **정상상태 ≈ card 20ms + thumb 9ms = 건당 ~30ms**,
+  **파일 ~15~27KB/건**(선-온-화이트라 배경지도 PNG(~180KB)의 1/10 이하).
+- 샘플 PNG는 **커밋 안 함**(repo 밖 scratchpad에 생성, 경로는 보고에 명시). 육안: 경로 형상·시작(녹)·
+  종료(적) 점 명확하나 **지리 맥락(거리·공원명) 없음** — B의 품질 트레이드오프.
+- **약관상 이점:** 입력은 **사용자 자신의 GPS**(제3자 Map Data 아님) + 타일 fetch 0 →
+  **타일 프로바이더 약관·비용·네트워크 전부 무관**. Apple/Mapbox/Esri/CARTO 약관 리스크 **제로**.
+
+### 9.3 선택지 C — 기기 MapKit 스냅샷 업로드·타인 서빙 (Apple 약관)
+- **판정: 불가(prohibited).** 기기 `MKMapSnapshotter` 생성물도 ADPLA가 **"Map Data"로 명시 포함**
+  ("related tools for capturing map content (e.g., MapSnapshotter)") → **온디바이스 생성이라도 약관
+  적용**. Attachment 6의 3개 조항이 각각 독립적으로 차단:
+  - **§2.3** Map Data의 publish/공개 표시·파생 금지.
+  - **§2.4** Map Data는 **"오직 Apple 지도 위에서만"** 표시 — 서버 피드의 저장 PNG는 라이브 Apple
+    지도가 아니라 위반.
+  - **§2.5** 저장은 **"temporary and limited basis… must delete"** — 무기한 서버 저장 위반.
+  - (§2.1/§4 로고·법적링크 제거 금지 — 평면 PNG는 라이브 링크 소실로 구조적 위반.)
+- **온디바이스 vs 서버 Snapshot API 차이 없음** — 약관은 "생성 위치"가 아니라 "무엇(Map Data)을/어떻게
+  (저장·공개표시·Apple지도 외 표시)"에 건다.
+- **잔여 미확인:** "서버 업로드 후 타인 서빙"을 **명시적으로 호명한 단일 조항은 없음**(§2.3+§2.4+§2.5
+  합성 추론). Apple DTS는 해석을 거부(법률 자문 권고, 포럼 807656). 즉 **불가는 조항 합성 추론**이며
+  Apple의 리터럴 선언은 아님.
+- 출처: ADPLA Attachment 6 — https://developer.apple.com/support/downloads/terms/apple-developer-program/Apple-Developer-Program-License-Agreement-English.pdf · MKMapSnapshotter — https://developer.apple.com/documentation/mapkit/mkmapsnapshotter · DTS 포럼 — https://developer.apple.com/forums/thread/807656
+
+### 9.4 선택지 A / B / C 비교
+
+| 축 | **A — Stadia 유료 배경** | **B — 경로-선(배경 없음)** | **C — 기기 MapKit 업로드** |
+|---|---|---|---|
+| 비용 | ~55원/건(§9.1, $20/월 구독·월 500건 내) | **~0원**(타일 0·컴퓨트만, 건당 ~30ms) | Apple $99/년 — **단 약관상 불가** |
+| 약관 | **허용**(Stadia `static_cacheable` 영구저장 명시) | **무관**(사용자 GPS만·제3자 Map Data 없음) | **불가**(ADPLA §2.3·2.4·2.5) |
+| 개인정보 | 서명URL+200m 클리핑(동일) | 서명URL+200m 클리핑(동일) | (불가라 무의미) 동일 완화 가능했음 |
+| 구현 주체 | **백엔드**(렌더·저장·서빙) | **백엔드**(동일, 더 단순·무네트워크) | **프론트**(기기 생성·업로드)+백엔드(저장·서빙) |
+| 보기 품질 | **높음**(거리·공원·수변 배경 맥락) | **중**(경로 형상만, 지리 맥락 없음) | **높음**(Apple 지도 배경) — 불가 |
+| 출시 속도 | 중(유료 가입·attribution 각인·폴백체인) | **빠름**(의존성 최소, 지금 착수 가능) | — |
+
+**추천(§8-1·2 보강):** **B를 기본(Phase 1)으로 선출시** — 비용 0·약관 리스크 0·백엔드 단독·
+"라이트 1종" 요청에 부합·지금 착수 가능. 지리 맥락이 필요한 핫 콘텐츠에 한해 **A(Stadia 배경)를
+후속 업그레이드**로 선택. **C는 Apple 약관상 제외.** (B→A는 `render_line.py`에 배경 레이어만
+추가하는 additive 경로 — 응답 필드·버킷·클리핑·서명 구조 재사용.)
+
 ## 미확인(unconfirmed) 목록
 - Apple: 무기한 저장+재배포 허용 여부·캐싱 TTL 수치(약관 "temporary and limited"만, DTS 해석 거부);
   초과 과금 단가; 413 URL 상한 수치; JPG 출력.
