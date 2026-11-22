@@ -274,11 +274,13 @@ async def accept_battle(battle_id: str, user_id: str) -> dict:
         lambda: sb.table("battles").update({
             "status": "active", "started_at": started.isoformat(), "ends_at": ends.isoformat(),
         }).eq("id", battle_id).eq("status", "pending").execute())
+    if not updated.data:   # 경합 패자(생성자 철회·만료가 먼저) — 상태 변경 0행 → 409
+        raise BattleError(409, "battle_not_pending", "이미 처리된 배틀이에요.")
     await asyncio.to_thread(
         lambda: sb.table("battle_invites").update({
             "status": "accepted", "responded_at": started.isoformat(),
         }).eq("battle_id", battle_id).eq("status", "pending").execute())
-    return updated.data[0] if updated.data else b
+    return updated.data[0]
 
 
 async def decline_battle(battle_id: str, user_id: str) -> None:
@@ -286,13 +288,16 @@ async def decline_battle(battle_id: str, user_id: str) -> None:
     if b["status"] != "pending" or user_id != b["opponent"]:
         raise BattleError(409, "battle_not_pending", "수락 대기 중인 배틀이 아니에요.")
     sb = get_supabase_admin()
+    # 원자적 상태 guard(.eq pending) 먼저 — 생성자 철회·수락·만료와의 경합서 하나만 성공.
+    updated = await asyncio.to_thread(
+        lambda: sb.table("battles").update({"status": "cancelled"})
+        .eq("id", battle_id).eq("status", "pending").execute())
+    if not updated.data:   # 경합 패자 — 상태 변경 0행 → 409
+        raise BattleError(409, "battle_not_pending", "이미 처리된 배틀이에요.")
     await asyncio.to_thread(
         lambda: sb.table("battle_invites").update({
             "status": "declined", "responded_at": _now().isoformat()})
         .eq("battle_id", battle_id).eq("status", "pending").execute())
-    await asyncio.to_thread(
-        lambda: sb.table("battles").update({"status": "cancelled"})
-        .eq("id", battle_id).eq("status", "pending").execute())
 
 
 async def _expire_invite(battle_id: str) -> None:
@@ -327,20 +332,36 @@ async def forfeit_battle(battle_id: str, user_id: str) -> dict:
 
 
 async def cancel_battle(battle_id: str, user_id: str) -> dict:
-    """상호취소 요청 — 양자 합의. v0: 양쪽 다 취소요청 시 cancelled(무승부).
-    요청 상태는 battles에 별도 컬럼 없이 in-memory 단순화 대신, 여기선 '요청자 표기'를
-    winner=null·status 유지로 두고, 상대가 재요청하면 취소 확정(간이 합의)."""
+    """취소 — active(상호취소, 기존) / pending(생성자 초대 철회, 2026-11 신규). 둘 다 → cancelled.
+
+    - active: 양자 상호취소 즉시 cancelled(기존 동작·응답 불변). settled_at 기록.
+    - pending: **생성자만** 초대 철회(상대는 decline을 쓴다 → 403). 원자적 상태 guard(.eq pending)로
+      상대의 수락/거절·48h 만료와의 경합서 **하나만 성공**(진 쪽 0행 → 409). 초대도 cancelled로
+      정리(상대 pending 목록서 제거·declined/expired와 구분). started_at NULL 유지 →
+      '철회(pending 출신)'와 'active 취소'가 기록상 started_at로 구분됨(§5).
+    """
     b = await _load_battle(battle_id, user_id)
-    if b["status"] != "active":
-        raise BattleError(409, "battle_not_active", "진행 중인 배틀만 취소 요청할 수 있어요.")
-    # v0 간이: 상호취소는 즉시 cancelled로 처리하되, 단독 취소 남용 방지는 앱 UX(양자 확인
-    # 다이얼로그)에 위임. 스키마 확장(cancel_requested_by) 없이 additive 유지.
     sb = get_supabase_admin()
-    updated = await asyncio.to_thread(
-        lambda: sb.table("battles").update({
-            "status": "cancelled", "settled_at": _now().isoformat()})
-        .eq("id", battle_id).eq("status", "active").execute())
-    return updated.data[0] if updated.data else b
+    if b["status"] == "active":
+        updated = await asyncio.to_thread(
+            lambda: sb.table("battles").update({
+                "status": "cancelled", "settled_at": _now().isoformat()})
+            .eq("id", battle_id).eq("status", "active").execute())
+        return updated.data[0] if updated.data else b
+    if b["status"] == "pending":
+        if user_id != b["created_by"]:
+            raise BattleError(403, "forbidden", "초대를 보낸 사람만 철회할 수 있어요.")
+        updated = await asyncio.to_thread(
+            lambda: sb.table("battles").update({"status": "cancelled"})
+            .eq("id", battle_id).eq("status", "pending").execute())
+        if not updated.data:   # 경합 패자(수락/거절/만료가 먼저 처리) — 상태 변경 0행
+            raise BattleError(409, "battle_not_pending", "이미 처리된 배틀이에요.")
+        await asyncio.to_thread(
+            lambda: sb.table("battle_invites").update({
+                "status": "cancelled", "responded_at": _now().isoformat()})
+            .eq("battle_id", battle_id).eq("status", "pending").execute())
+        return updated.data[0]
+    raise BattleError(409, "battle_not_active", "진행 중인 배틀만 취소 요청할 수 있어요.")
 
 
 async def list_battles(user_id: str, status: str | None) -> list[dict]:

@@ -286,9 +286,9 @@ fetch(`${API_BASE}/api/me/profile`, {
 | **내 배틀 리스트** | `GET /battles?status=` | `status`=`active`\|`pending`\|`ended`(생략 전체). 참가자(생성자·상대)인 배틀만, `created_at` 최신순. `BattleResponse[]` |
 | **배틀 상세** | `GET /battles/{id}` | `BattleResponse` + `scores`(참가자별 누적 점수)·`runs`(battle_runs — run별 `run_score`·`breakdown`{base/completion/pace/early_bird/milestone}·`counted`)·`invite_expires_at`(pending 시). 참가자 아니면 **404**. 점수는 "어제까지"(배치 정산) |
 | **수락** | `POST /battles/{id}/accept` | 초대받은 상대만·만료 전만. `pending`→`active`, `started_at`=now·`ends_at`=KST자정+duration. 게이팅 재검사(수락자). 만료 시 **410 `battle_invite_expired`** |
-| **거절** | `POST /battles/{id}/decline` | 상대만. battle→`cancelled`. `{status:"declined"}` |
+| **거절** | `POST /battles/{id}/decline` | **상대만·pending만**. battle→`cancelled`·invite→`declined`. `{status:"declined"}` |
 | **포기** | `POST /battles/{id}/forfeit` | active 참가자. **즉시 패배**(status=`forfeited`·winner=상대·상대 점수 유지·감점 없음) |
-| **상호취소** | `POST /battles/{id}/cancel` | active 참가자. v0: `cancelled`(무승부). ⚠️ 양자 합의는 **앱 UX**(확인 다이얼로그)로 — 서버는 요청 즉시 취소 |
+| **취소/철회** | `POST /battles/{id}/cancel` | **① active = 상호취소**(참가자 누구나, v0 즉시 `cancelled`·`settled_at` 세팅·무승부 — 기존). **② pending = 초대 철회(2026-11 신규): 생성자만**(상대는 decline). battle→`cancelled`·invite→`cancelled`·`started_at` NULL 유지. **응답 `BattleResponse`**(status=`cancelled`). **호출 조건**: 응답 대기(pending) 행엔 생성자에게만 '철회' 노출, active 행엔 참가자에게 '취소'. **에러**: 상대가 pending cancel = **403 `forbidden`**(상대는 decline), 이미 수락/거절/만료돼 pending 아님 = **409 `battle_not_pending`**, active도 pending도 아님(ended 등) = **409 `battle_not_active`**. **경합**(철회 vs 상대 수락/거절 동시) = 원자적 상태 guard로 **하나만 성공·진 쪽 409 `battle_not_pending`**. 철회된 배틀은 상대 pending 목록서 사라지고 점수·전적 무영향(never active) |
 
 - **점수식(서버 진실, FE 프리뷰 미러 — `battle-score.ts` 1:1)**: per-run = `km×10` + 완주 `+20`(≥1.5km) + pace 보너스 + early_bird `+10`(ran_at KST<07:00) + milestone(첫 5k `+30`·첫 10k `+50`). 참가자 = `Σrun × streak_mult`(`1+0.05×min(streak,10)`, cap 1.5). **<1.5km·flagged·unverified = 0점**. ⚠️ **pace 보너스 상수는 이반 lib 도착 시 확정**(현재 서버 플레이스홀더).
 - **알림 3종**: `battle_invited`(초대받음)·`battle_overtaken`(정산서 역전, 1일 1회)·`battle_won`(승리). 카테고리 `battle`(설정 토글 신설).
