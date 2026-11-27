@@ -36,25 +36,36 @@ def init_sentry() -> bool:
     밟을 수 있게 함수로 분리(단일 소스). 활성 시 True."""
     if not settings.sentry_dsn:
         return False
-    import sentry_sdk
+    try:
+        import sentry_sdk
 
-    sentry_sdk.init(
-        dsn=settings.sentry_dsn,
-        environment=settings.environment,
-        traces_sample_rate=0,  # 에러 트래킹만 — APM은 후속
-        # SDK 기본 "medium"은 에러 요청의 JSON body(GPS 궤적·신체정보 포함
-        # 가능)를 US Sentry로 첨부 — 개인정보 축소 (PRIVACY_DATA_MAP §7-2)
-        max_request_body_size="never",
-        # 스택 지역변수에 req 좌표·유저 이메일 노출 관찰(운영 관측 07-09) —
-        # App Privacy "충돌 데이터 신원 미연결" 신고와 일치시키기 위해 차단
-        include_local_variables=False,
-        # 외부 발신에 추적 헤더(sentry-trace/baggage) 전면 미주입 — 에어코리아
-        # 게이트웨이가 sentry 추적 헤더 실린 요청을 400(reason 10)으로 반려
-        # (2026-08-04 프로브 3면 비교 실측). traces_sample_rate=0이라 분산
-        # 추적 전파의 실익이 0 → 빈 리스트(전면 미전파)가 최단 안전. APM을
-        # 켜는 날 자사 오리진 한정으로 재설계.
-        trace_propagation_targets=[],
-    )
+        sentry_sdk.init(
+            dsn=settings.sentry_dsn,
+            environment=settings.environment,
+            traces_sample_rate=0,  # 에러 트래킹만 — APM은 후속
+            # SDK 기본 "medium"은 에러 요청의 JSON body(GPS 궤적·신체정보 포함
+            # 가능)를 US Sentry로 첨부 — 개인정보 축소 (PRIVACY_DATA_MAP §7-2)
+            max_request_body_size="never",
+            # 스택 지역변수에 req 좌표·유저 이메일 노출 관찰(운영 관측 07-09) —
+            # App Privacy "충돌 데이터 신원 미연결" 신고와 일치시키기 위해 차단.
+            # ⚠️ sentry-sdk 3.0은 이 옵션을 제거(→data_collection.stack_frame_variables)
+            # 했다 — requirements.txt에서 2.x로 핀 고정(2026-11-28 사고). 3.x 이행 시
+            # 아래 try/except가 TypeError를 삼켜 비활성로 떨어지므로 동시에 갱신할 것.
+            include_local_variables=False,
+            # 외부 발신에 추적 헤더(sentry-trace/baggage) 전면 미주입 — 에어코리아
+            # 게이트웨이가 sentry 추적 헤더 실린 요청을 400(reason 10)으로 반려
+            # (2026-08-04 프로브 3면 비교 실측). traces_sample_rate=0이라 분산
+            # 추적 전파의 실익이 0 → 빈 리스트(전면 미전파)가 최단 안전. APM을
+            # 켜는 날 자사 오리진 한정으로 재설계.
+            trace_propagation_targets=[],
+        )
+    except Exception:  # noqa: BLE001 — 관측 도구 초기화가 서버 기동을 막으면 안 됨
+        # 2026-11-28 사고 재발 방지: sentry-sdk 버전 드리프트로 init이 TypeError를
+        # 던져도(알 수 없는 옵션 등) 부팅을 중단하지 않는다 — 로그만 남기고 비활성 진행.
+        # 관측 손실(Sentry off)은 서비스 중단보다 가볍다(§D best-effort).
+        logging.getLogger(__name__).warning(
+            "Sentry 초기화 실패 — 비활성로 계속 진행(기동 유지)", exc_info=True)
+        return False
     logging.getLogger(__name__).info("Sentry 활성화 (environment=%s)", settings.environment)
     return True
 

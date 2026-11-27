@@ -1,10 +1,13 @@
 # Alternative to Poetry — install with: pip install -r requirements.txt
-fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-pydantic>=2.9.0
-pydantic-settings>=2.5.0
-supabase>=2.9.0
-openai>=1.54.0
-httpx>=0.27.0
-sentry-sdk>=2.0.0
-app-store-server-library>=1.5.0  # Apple IAP JWS 오프라인 검증(SignedDataVerifier)
+# 전 의존성 정확 핀 고정(2026-11-28 사고: sentry-sdk>=2.0.0가 3.0.1을 끌어와
+# include_local_variables 제거로 부팅 실패). 아래는 이번에 클린 venv+도커로 검증한 조합.
+# 버전 상향 시 반드시 scripts/preflight_deploy.sh로 재검증 후 커밋.
+fastapi==0.138.1
+uvicorn[standard]==0.49.0
+pydantic==2.13.4
+pydantic-settings==2.14.2
+supabase==2.31.0
+openai==2.44.0
+httpx==0.28.1
+sentry-sdk==2.64.0
+app-store-server-library==3.1.2  # Apple IAP JWS 오프라인 검증(SignedDataVerifier)

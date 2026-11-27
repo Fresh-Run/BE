@@ -86,6 +86,18 @@ fly status --app freshrun-api          # 머신 상태·헬스체크·버전
   Docker 빌드 → 이미지 푸시 → 머신 교체(무중단). 코드만 올라가고 secrets는 Fly에 저장된 값 유지.
 - 방법 B — git push 자동 (최초 1회 설정 필요): `.github/workflows/fly-deploy.yml` 있음. 활성화하려면 로컬에서 `fly tokens create deploy` → 출력 토큰을 GitHub repo Settings > Secrets > Actions에 **`FLY_API_TOKEN`**으로 등록. 그 뒤엔 `main`에 push할 때마다 자동 배포. (토큰 없으면 워크플로만 실패, 서비스엔 무영향 → 방법 A로 배포)
 
+**배포 전 점검 (필수 — 2026-11-28 의존성 기동실패 사고 후 추가)**
+- 재배포 전 반드시 실행(리포 루트): `bash scripts/preflight_deploy.sh` (도커까지: `bash scripts/preflight_deploy.sh --docker`).
+- 하는 일: **깨끗한 venv에 고정된 `requirements.txt`만** 설치 → Dockerfile과 동일한 `uvicorn app.main:app`로 기동 → `/health` 200 확인. `--docker`면 `docker build` + 컨테이너 기동·`/health`까지. **exit 0(= PREFLIGHT PASS)이어야 배포.**
+- 배경: `requirements.txt`가 `>=`로 열려 빌드가 **sentry-sdk 3.0.1**을 끌어와 `include_local_variables` 옵션 제거로 `init_sentry()`가 `TypeError` → 부팅 실패·프로덕션 중단(배포 e21d0bf). 조치 = **전 의존성 정확 핀 고정** + `init_sentry()` 예외 가드(초기화 실패해도 기동 유지). **버전 상향은 이 스크립트 통과 후에만 커밋**.
+
+**롤백 (기동 실패 시 — fly 공식 문서 기준)**
+```
+fly releases --app freshrun-api --image                                  # 직전 릴리스의 이미지 참조 확인
+fly deploy --app freshrun-api --image <이전-이미지-참조> --rollback       # 그 이미지 재배포(--rollback=이전 릴리스 재배포를 롤백으로 기록, --image 필수)
+curl https://freshrun-api.fly.dev/health                                 # 200 production 확인 (+ 필요 시 fly scale count 1)
+```
+
 **서버 끄고 켜기**
 ```
 fly scale count 0 --app freshrun-api   # 완전 정지 (머신 0대 — 과금 최소, /health도 죽음)
